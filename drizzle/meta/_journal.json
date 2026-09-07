@@ -15,6 +15,34 @@
       "when": 1788614595822,
       "tag": "0001_shocking_penance",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1788671165002,
+      "tag": "0002_happy_blue_blade",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1788673387237,
+      "tag": "0003_sparkling_steve_rogers",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1788692908666,
+      "tag": "0004_good_microchip",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1788696290961,
+      "tag": "0005_chemical_outlaw_kid",
+      "breakpoints": true
     }
   ]
 }

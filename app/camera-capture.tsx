@@ -1,0 +1,10 @@
+'use client';
+import { useRef,useState,useEffect } from 'react';
+import { Camera,RefreshCw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+export default function CameraCapture({value,onChange}:{value:string;onChange:(v:string)=>void}){const video=useRef<HTMLVideoElement>(null),stream=useRef<MediaStream|null>(null),alive=useRef(true);const [error,setError]=useState(''),[running,setRunning]=useState(false);
+ const stop=()=>{stream.current?.getTracks().forEach(t=>t.stop());stream.current=null;setRunning(false);};useEffect(()=>{alive.current=true;return()=>{alive.current=false;stream.current?.getTracks().forEach(t=>t.stop());};},[]);
+ const start=async()=>{setError('');try{if(!navigator.mediaDevices?.getUserMedia)throw new Error('Open this app directly in Safari using its secure link to enable the camera.');stop();onChange('');const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});if(!alive.current){s.getTracks().forEach(t=>t.stop());return;}stream.current=s;if(video.current){video.current.srcObject=s;await video.current.play();}setRunning(true);}catch(e){setError((e as Error).name==='NotAllowedError'?'Camera access was denied. Allow camera access in Safari, then retry.':(e as Error).message);}};
+ const capture=()=>{const v=video.current;if(!v?.videoWidth)return;const canvas=document.createElement('canvas');canvas.width=480;canvas.height=Math.round(v.videoHeight/v.videoWidth*480);canvas.getContext('2d')!.drawImage(v,0,0,canvas.width,canvas.height);onChange(canvas.toDataURL('image/jpeg',.65));stop();};
+ return <div className="camera-capture">{value?<img src={value} alt="Your clock-in photo preview"/>:null}<video ref={video} muted playsInline autoPlay hidden={!running} aria-label="Live clock-in camera"/>{error&&<p role="alert">{error}</p>}<Button type="button" variant="outline" onClick={()=>void start()}><Camera/>{value?'Retake photo':'Open camera'}</Button>{running&&<Button type="button" onClick={capture}>Take clock-in photo</Button>}<small>Used to verify attendance. Visible only to you and authorized managers.</small></div>;
+}

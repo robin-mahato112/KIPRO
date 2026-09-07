@@ -2,25 +2,27 @@ import { z } from 'zod';
 
 export const ZONE='Australia/Sydney';
 export const DAY_NAMES=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
-export const STATIONS=['Kitchen','Grill','Larder','Pizza','Pass','Kitchen hand','Functions'];
+export const STATIONS=['Chef','Kitchen hand','Wharf','Skiff Bar','Main Bar'];
+export const departmentOf=(station:string)=>['Wharf','Skiff Bar','Main Bar','Bar','Floor'].includes(station)?'bar':'kitchen';
+export const personDepartment=(p:{department?:string;job:string;stations?:string[]})=>p.department??(p.stations?.some(s=>departmentOf(s)==='bar')||/bar|glass/i.test(p.job)?'bar':'kitchen');
 const clock=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/,'Use a valid time.');
 const identifier=z.string().min(1).max(180);
 const text=z.string().trim().max(1000);
 export const availabilitySchema=z.array(z.object({off:z.boolean(),start:clock,end:clock}).strict().refine(d=>d.off||d.end>d.start,{message:'Availability must finish after it starts. Use separate days for overnight availability.'})).length(7);
 export type Availability=z.infer<typeof availabilitySchema>;
 export const defaultAvailability=():Availability=>DAY_NAMES.map(()=>({off:false,start:'00:00',end:'23:59'}));
-export const personSchema=z.object({name:z.string().trim().min(1,'Enter a staff name.').max(120),job:z.string().trim().min(1,'Enter a job or station.').max(80),memberId:identifier.nullable(),targetHours:z.number().finite().min(1).max(100),active:z.boolean(),availability:availabilitySchema}).strict();
+export const personSchema=z.object({name:z.string().trim().min(1,'Enter a staff name.').max(120),job:z.string().trim().min(1,'Enter a job or station.').max(80),memberId:identifier.nullable(),targetHours:z.number().finite().min(1).max(100),active:z.boolean(),department:z.enum(['kitchen','bar']).optional(),maxHours:z.number().finite().min(1).max(100).optional(),stations:z.array(z.string().min(1).max(80)).max(30).default([]),availability:availabilitySchema}).strict();
 export type Person=z.infer<typeof personSchema>&{id:string};
-export type PublicPerson=Omit<Person,'availability'|'targetHours'|'memberId'>&Partial<Pick<Person,'availability'|'targetHours'|'memberId'>>;
+export type PublicPerson=Omit<Person,'availability'|'targetHours'|'memberId'>&Partial<Pick<Person,'availability'|'targetHours'|'memberId'>>&{photoUrl?:string|null;hasPin?:boolean};
 const localDateTime=z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/,'Enter a date and time.');
 export const shiftSchema=z.object({personId:identifier.nullable(),station:z.string().trim().min(1).max(80),start:localDateTime,end:localDateTime,breakMinutes:z.number().int().min(0).max(240),notes:text}).strict();
 export type ShiftInput=z.infer<typeof shiftSchema>;
 export type Shift={id:string;personId:string|null;station:string;start:string;end:string;breakMinutes:number;notes:string;status:'draft'|'published'|'cancelled';coverOpen:boolean;revision:number;updatedAt:string};
 export type RosterRequest={id:string;kind:'leave'|'cover';personId:string;shiftId:string|null;shiftRevision:number|null;start:string;end:string;reason:string;status:'pending'|'approved'|'declined'|'cancelled';reviewNote:string;reviewedBy:string;createdAt:string;updatedAt:string};
-export type Timesheet={id:string;personId:string;shiftId:string|null;start:string;end:string|null;breakMinutes:number;breakStartedAt:string|null;status:'working'|'submitted'|'approved'|'needs_changes';notes:string;reviewNote:string;reviewedBy:string;updatedAt:string};
+export type Timesheet={attendancePhotoKey?:string;id:string;personId:string;shiftId:string|null;start:string;end:string|null;breakMinutes:number;breakStartedAt:string|null;status:'working'|'submitted'|'approved'|'needs_changes';notes:string;reviewNote:string;reviewedBy:string;updatedAt:string};
 export type RosterData={people:Person[];shifts:Shift[];requests:RosterRequest[];timesheets:Timesheet[]};
 export type Audit={id:string;action:string;actorName:string;at:string};
-export type RosterResponse={version:number;people:PublicPerson[];shifts:Shift[];requests:RosterRequest[];timesheets:Timesheet[];myPersonId:string|null;manageRoster:boolean;manageTimesheets:boolean;manageTeam:boolean;members:{id:string;name:string}[];audit:Audit[];serverNow:string};
+export type RosterResponse={departmentAccess?:'kitchen'|'all';version:number;people:PublicPerson[];shifts:Shift[];requests:RosterRequest[];timesheets:Timesheet[];myPersonId:string|null;manageRoster:boolean;manageTimesheets:boolean;manageTeam:boolean;members:{id:string;name:string}[];audit:Audit[];serverNow:string};
 
 const formatter=new Intl.DateTimeFormat('en-CA',{timeZone:ZONE,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 export function localTime(instant:string|number|Date):string {
@@ -62,6 +64,8 @@ export function shiftIssues(shift:Shift,data:Pick<RosterData,'people'|'shifts'|'
  const person=data.people.find(p=>p.id===shift.personId);
  if(!person?.active)return ['The assigned staff member is inactive.'];
  const issues:string[]=[];
+ if(person.department&&person.department!==departmentOf(shift.station))issues.push(`${person.name} belongs to the other department.`);
+ if(person.maxHours&&data.shifts.filter(s=>s.id!==shift.id&&s.status!=='cancelled'&&s.personId===person.id&&inWeek(s,weekOf(dayOf(shift.start)))).reduce((n,s)=>n+hours(s.start,s.end,s.breakMinutes),hours(shift.start,shift.end,shift.breakMinutes))>person.maxHours)issues.push(`${person.name} would exceed their maximum weekly hours.`);
  if(!available(person,shift))issues.push(`${person.name} is unavailable for part of this shift.`);
  if(data.shifts.some(s=>s.id!==shift.id&&s.status!=='cancelled'&&s.personId===shift.personId&&overlaps(s,shift)))issues.push(`${person.name} already has an overlapping shift.`);
  if(data.requests.some(r=>r.kind==='leave'&&r.status==='approved'&&r.personId===shift.personId&&overlaps(r,shift)))issues.push(`${person.name} has approved time off during this shift.`);

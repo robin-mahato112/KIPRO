@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "KitchenProof · Queens Wharf Hotel",
-  description: "Editable menus, ingredients, suppliers and shift tasks for Queens Wharf Hotel.",
+  title: "KIPRO · Queens Wharf Hotel",
+  description: "Rosters, staff clock, announcements and kitchen operations for Queens Wharf Hotel.",
   icons: {
     icon: "/favicon.svg",
     shortcut: "/favicon.svg",

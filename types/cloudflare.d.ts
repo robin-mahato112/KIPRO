@@ -3,6 +3,7 @@
 // Runtime types generated with workerd@1.20260515.1 2026-06-01 nodejs_compat
 interface __BaseEnv_Env {
 	DB: D1Database;
+	BUCKET: R2Bucket;
 }
 declare namespace Cloudflare {
 	interface Env extends __BaseEnv_Env {}

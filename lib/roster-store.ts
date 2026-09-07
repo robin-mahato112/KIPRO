@@ -1,4 +1,5 @@
 import { context, KitchenError } from './kitchen-store';
+import { departmentOf,personDepartment } from './roster-model';
 import type { Person, RosterData, RosterRequest, Shift, Timesheet } from './roster-model';
 
 export type RosterContext=Awaited<ReturnType<typeof context>>;
@@ -16,9 +17,12 @@ export async function readRoster(c:RosterContext):Promise<{data:RosterData;versi
  const rows=result[1].results as Row[];
  const ofKind=<T>(kind:Row['kind'])=>rows.filter(r=>r.kind===kind).map(r=>JSON.parse(r.data) as T);
  const state=result[0].results[0] as {version:number};
- return {version:Number(state.version),data:{people:ofKind<Person>('person'),shifts:ofKind<Shift>('shift'),requests:ofKind<RosterRequest>('request'),timesheets:ofKind<Timesheet>('timesheet')}};
+ const data={people:ofKind<Person>('person'),shifts:ofKind<Shift>('shift'),requests:ofKind<RosterRequest>('request'),timesheets:ofKind<Timesheet>('timesheet')};
+ if(c.member.role==='head_chef'){data.people=data.people.filter(p=>personDepartment(p)==='kitchen');const ids=new Set(data.people.map(p=>p.id));data.shifts=data.shifts.filter(s=>departmentOf(s.station)==='kitchen');data.requests=data.requests.filter(r=>ids.has(r.personId));data.timesheets=data.timesheets.filter(t=>ids.has(t.personId));}
+ return {version:Number(state.version),data};
 }
 export async function commitRoster(c:RosterContext,version:number,changes:RosterChange[],action:string,now:string) {
+ if(c.member.role==='head_chef'&&changes.some(x=>x.kind==='person'?personDepartment(x.record as Person)!=='kitchen':x.kind==='shift'?departmentOf((x.record as Shift).station)!=='kitchen':false))throw new KitchenError(403,'Head chefs manage the kitchen department only.');
  if(!changes.length)throw new KitchenError(400,'There are no changes to save.');
  const token=crypto.randomUUID();
  const guard="EXISTS(SELECT 1 FROM kp_roster_state WHERE id='venue' AND mutation_id=?)";

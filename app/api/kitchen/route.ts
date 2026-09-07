@@ -11,15 +11,16 @@ export async function GET(request:Request) {
   if(!c.settings) return json({member:c.member,pending:true});
   const historyId=new URL(request.url).searchParams.get('history');
   if(historyId){
-    const record=await c.db.prepare('SELECT id FROM kp_records WHERE id=?').bind(historyId).first();
+    const record=await c.db.prepare('SELECT id,kind FROM kp_records WHERE id=?').bind(historyId).first();
+    if(record&&c.member.role==='staff'&&!['menu','task'].includes(String(record.kind)))throw new KitchenError(403,'This record is only available in the manager workspace.');
     if(!record) throw new KitchenError(404,'That record was not found.');
     const rows=await c.db.prepare('SELECT * FROM kp_history WHERE record_id=? ORDER BY at DESC LIMIT 100').bind(historyId).all();
     return json({history:rows.results.map(r=>({...r,data:JSON.parse(r.data as string)}))});
   }
   const [records,members,history]=await Promise.all([
-    c.db.prepare('SELECT id,kind,data,version,archived,updated_at,updated_by FROM kp_records ORDER BY updated_at DESC,id').all<Row>(),
+    c.db.prepare(`SELECT id,kind,data,version,archived,updated_at,updated_by FROM kp_records ${c.member.role==='staff'?"WHERE kind IN ('menu','task')":''} ORDER BY updated_at DESC,id`).all<Row>(),
     can(c.member.role,'team',c.settings.roles)?c.db.prepare('SELECT id,email,name,role,version FROM kp_members ORDER BY joined_at').all<Member>():Promise.resolve({results:[c.member]}),
-    c.db.prepare(`SELECT * FROM kp_history ${can(c.member.role,'team',c.settings.roles)?'':"WHERE kind NOT IN ('member','settings')"} ORDER BY at DESC LIMIT 100`).all(),
+    c.db.prepare(`SELECT * FROM kp_history ${c.member.role==='staff'?"WHERE kind IN ('menu','task')":can(c.member.role,'team',c.settings.roles)?'':"WHERE kind NOT IN ('member','settings')"} ORDER BY at DESC LIMIT 100`).all(),
   ]);
   return json({member:c.member,settings:c.settings,settingsVersion:c.settingsVersion,members:members.results,
     records:records.results.map(r=>({...r,data:JSON.parse(r.data)})),history:history.results.map(r=>({...r,data:JSON.parse(r.data as string)}))});
@@ -53,7 +54,7 @@ export async function POST(request:Request) {
   }
   if(b.action==='member') {
     requirePermission(c,'team');
-    const data=parse(z.object({role:z.enum(['manager','head_chef','supervisor','staff','pending'])}).strict(),b.data);
+    const data=parse(z.object({role:z.enum(['manager','head_chef','supervisor','staff','kiosk','pending'])}).strict(),b.data);
     const member=await c.db.prepare('SELECT * FROM kp_members WHERE id=?').bind(b.id??'').first<Member>();
     if(!member)throw new KitchenError(404,'This team member was not found.');
     if(member.role==='owner')throw new KitchenError(403,'The owner keeps full access.');

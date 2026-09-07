@@ -6,7 +6,7 @@ import { seedMenus } from './kitchen-seed';
 
 export class KitchenError extends Error { constructor(public status:number,message:string,public code?:string){ super(message); } }
 export const rawDb=()=>getDb().$client;
-export async function context() {
+export async function context(allowKiosk=false) {
   const [identity,h]=await Promise.all([getChatGPTUser(),headers()]);
   const id=h.get('oai-authenticated-user-id');
   if(!identity || !id) throw new KitchenError(401,'Please sign in again to open your kitchen.');
@@ -18,6 +18,7 @@ export async function context() {
     .bind(id,identity.email,identity.displayName,new Date().toISOString()).run();
   const member=await db.prepare('SELECT * FROM kp_members WHERE id=?').bind(id).first<Member>();
   if(!member) throw new KitchenError(503,'Your account could not be opened. Try again.');
+  if(member.role==='kiosk'&&!allowKiosk)throw new KitchenError(403,'This account is restricted to the staff-room clock. Sign out to use a personal account.','KIOSK_ONLY');
   if(member.role==='pending') return {db,member,settings:null,settingsVersion:0};
   let row=await db.prepare("SELECT * FROM kp_settings WHERE id='kitchen'").first<{data:string;version:number}>();
   if(!row) {

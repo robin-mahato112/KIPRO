@@ -1,8 +1,10 @@
+import { planAssignments,assignedShift } from '@/lib/roster-planner';
 import { z } from 'zod';
 import { context, requirePermission, KitchenError, routeError } from '@/lib/kitchen-store';
 import { can } from '@/lib/kitchen-model';
 import { readRoster, commitRoster, type RosterChange } from '@/lib/roster-store';
-import { availabilitySchema, personSchema, shiftSchema, instant, localTime, dayOf, addDays, validDay, weekOf, inWeek, hours, overlaps, shiftIssues, type Person, type Shift, type RosterRequest, type Timesheet, type RosterResponse } from '@/lib/roster-model';
+import { departmentOf, availabilitySchema, personSchema, shiftSchema, instant, localTime, dayOf, addDays, validDay, weekOf, inWeek, hours, overlaps, shiftIssues, type Shift, type RosterRequest, type Timesheet, type RosterResponse } from '@/lib/roster-model';
+import { profileRows, profilePhotoUrl } from '@/lib/staff-profile';
 
 export const dynamic='force-dynamic';
 const json=(body:unknown)=>Response.json(body,{headers:{'Cache-Control':'private, no-store'}});
@@ -23,12 +25,13 @@ export async function GET(){
   const c=await context();if(!c.settings)throw new KitchenError(403,'A manager needs to approve your access first.');
   const {data,version}=await readRoster(c),manageRoster=can(c.member.role,'roster',c.settings.roles),manageTimesheets=can(c.member.role,'timesheet',c.settings.roles),manageTeam=can(c.member.role,'team',c.settings.roles);
   const mine=data.people.find(p=>p.memberId===c.member.id&&p.active),myPersonId=mine?.id??null;
-  const [members,audit]=await Promise.all([
+  const [members,audit,profiles]=await Promise.all([
    manageTeam?c.db.prepare("SELECT id,name FROM kp_members WHERE role<>'pending' ORDER BY name").all<{id:string;name:string}>():Promise.resolve({results:[]}),
-   manageRoster?c.db.prepare('SELECT id,action,actor_name AS actorName,at FROM kp_roster_audit ORDER BY at DESC,id DESC LIMIT 50').all<{id:string;action:string;actorName:string;at:string}>():Promise.resolve({results:[]}),
+   manageRoster&&c.member.role!=='head_chef'?c.db.prepare('SELECT id,action,actor_name AS actorName,at FROM kp_roster_audit ORDER BY at DESC,id DESC LIMIT 50').all<{id:string;action:string;actorName:string;at:string}>():Promise.resolve({results:[]}),
+   profileRows(c),
   ]);
-  const response:RosterResponse={version,manageRoster,manageTimesheets,manageTeam,myPersonId,serverNow:new Date().toISOString(),
-   people:data.people.map(p=>manageRoster||p.id===myPersonId?p:{id:p.id,name:p.name,job:p.job,active:p.active}),
+  const response:RosterResponse={departmentAccess:c.member.role==='head_chef'?'kitchen':'all',version,manageRoster,manageTimesheets,manageTeam,myPersonId,serverNow:new Date().toISOString(),
+   people:data.people.map(p=>{const profile=profiles.get(p.id),base={...p,photoUrl:profilePhotoUrl(p.id,profile?.photo_key),hasPin:!!profile?.pin_hash};return manageRoster||p.id===myPersonId?base:{id:p.id,name:p.name,job:p.job,active:p.active,stations:[],photoUrl:base.photoUrl};}),
    shifts:data.shifts.filter(s=>manageRoster||s.status==='published'||s.status==='cancelled'&&s.personId===myPersonId),
    requests:data.requests.filter(r=>manageRoster||r.personId===myPersonId),
    timesheets:data.timesheets.filter(t=>manageTimesheets||t.personId===myPersonId),members:members.results,audit:audit.results};
@@ -44,7 +47,7 @@ export async function POST(request:Request){
   const c=await context();if(!c.settings)throw new KitchenError(403,'A manager needs to approve your access first.');
   const text=await request.text();if(text.length>20000)throw new KitchenError(413,'This form is too large. Shorten the notes.');
   let raw:unknown;try{raw=JSON.parse(text);}catch{throw new KitchenError(400,'The form could not be read.');}
-  const b=parse(z.object({action:z.enum(['person','availability','shift','cancel_shift','publish','copy_week','offer','leave','claim','review_request','cancel_request','clock','timesheet','review_timesheet']),version:z.number().int().min(1),id:id.optional(),data:z.unknown().optional()}).strict(),raw);
+  const b=parse(z.object({action:z.enum(['bulk_shift','auto_fill','person','availability','shift','cancel_shift','publish','copy_week','offer','leave','claim','review_request','cancel_request','clock','timesheet','review_timesheet']),version:z.number().int().min(1),id:id.optional(),data:z.unknown().optional()}).strict(),raw);
   const {data,version}=await readRoster(c);
   if(version!==b.version)throw new KitchenError(409,'The roster changed while you were editing. Your form is kept; refresh the roster, review the changes and save again.','STALE_ROSTER');
   const now=new Date().toISOString(),changes:RosterChange[]=[];
@@ -56,8 +59,30 @@ export async function POST(request:Request){
   const invalidateClaims=(sid:string,except?:string)=>data.requests.filter(r=>r.kind==='cover'&&r.shiftId===sid&&r.status==='pending'&&r.id!==except).forEach(r=>changes.push({kind:'request',record:{...r,status:'cancelled',reviewNote:'The shift changed. Review the latest roster before requesting cover again.',reviewedBy:c.member.name,updatedAt:now}}));
   let action='Roster updated',resultId=b.id;
 
+  if(b.action==='bulk_shift'){
+   requirePermission(c,'roster');const input=parse(z.object({mode:z.enum(['move','copy','adjust','reassign']),ids:z.array(id).min(1).max(100),date:z.string().optional(),personId:id.nullable().optional(),minutes:z.number().int().min(-720).max(720).optional()}).strict(),b.data);
+   if(new Set(input.ids).size!==input.ids.length)throw new KitchenError(400,'Choose each shift only once.');
+   const selected=input.ids.map(shift);if(selected.some(s=>s.status==='cancelled'))throw new KitchenError(409,'Cancelled shifts cannot be changed.');
+   if(input.mode!=='copy'&&selected.some(s=>data.timesheets.some(t=>t.shiftId===s.id)))throw new KitchenError(409,'A selected shift has recorded work. Change its timesheet separately.');
+   if(['move','copy'].includes(input.mode)&&(!input.date||!validDay(input.date)))throw new KitchenError(400,'Choose a destination date.');
+   if(input.mode==='adjust'&&!input.minutes)throw new KitchenError(400,'Choose how many minutes to move the shifts.');
+   if(input.mode==='reassign'&&input.personId===undefined)throw new KitchenError(400,'Choose a staff member.');
+   const firstDay=selected.map(s=>dayOf(s.start)).sort()[0];
+   const dayDelta=input.date?Math.round((Date.parse(input.date+'T12:00:00Z')-Date.parse(firstDay+'T12:00:00Z'))/86400000):0;
+   const changeTime=(iso:string)=>{const local=localTime(iso);if(input.mode==='adjust'){const shifted=new Date(Date.parse(local+'Z')+(input.minutes??0)*60000).toISOString().slice(0,16);return toInstant(shifted);}return ['move','copy'].includes(input.mode)?toInstant(addDays(local.slice(0,10),dayDelta)+local.slice(10)):iso;};
+   const changed=selected.map(s=>({...s,id:input.mode==='copy'?crypto.randomUUID():s.id,personId:input.personId===undefined?s.personId:input.personId,start:changeTime(s.start),end:changeTime(s.end),status:input.mode==='copy'?'draft' as const:s.status,revision:input.mode==='copy'?1:s.revision+1,coverOpen:false,updatedAt:now}));
+   const finalShifts=[...data.shifts.filter(s=>input.mode==='copy'||!input.ids.includes(s.id)),...changed];
+   changed.forEach(s=>{interval(s.start,s.end,s.breakMinutes);checkShift(s,finalShifts);changes.push({kind:'shift',record:s});});
+   if(input.mode!=='copy')selected.forEach(s=>invalidateClaims(s.id));action=`${input.mode==='copy'?'Copied':'Changed'} ${changed.length} shifts together`;
+  }
+  if(b.action==='auto_fill'){
+   requirePermission(c,'roster');const {week,department}=parse(z.object({week:weekSchema,department:z.enum(['kitchen','bar']).optional()}).strict(),b.data);
+   const plan=planAssignments(data,week);if(department)plan.assignments=plan.assignments.filter(a=>departmentOf(shift(a.shiftId).station)===department);if(!plan.assignments.length)throw new KitchenError(400,'No suitable assignments. Check qualified stations, availability and target hours.');
+   if(plan.assignments.length>150)throw new KitchenError(400,'Fill up to 150 shifts at a time.');
+   plan.assignments.forEach(a=>changes.push({kind:'shift',record:assignedShift(shift(a.shiftId),a.personId)}));action=`Filled ${plan.assignments.length} draft shifts for ${week}`;
+  }
   if(b.action==='person'){
-   requirePermission(c,'roster');const input=parse(personSchema,b.data),old=b.id?person(b.id):null;
+   requirePermission(c,'roster');const rawPerson=typeof b.data==='object'&&b.data?{...(b.data as Record<string,unknown>)}:b.data;if(rawPerson&&typeof rawPerson==='object'){delete (rawPerson as Record<string,unknown>).photoUrl;delete (rawPerson as Record<string,unknown>).hasPin;}const input=parse(personSchema,rawPerson),old=b.id?person(b.id):null;
    if(input.memberId!==(old?.memberId??null))requirePermission(c,'team');
    if(input.memberId){
     if(!await c.db.prepare("SELECT id FROM kp_members WHERE id=? AND role<>'pending'").bind(input.memberId).first())throw new KitchenError(400,'Choose an approved account from your kitchen team.');
@@ -65,7 +90,7 @@ export async function POST(request:Request){
    }
    if(!input.active&&data.shifts.some(s=>s.personId===b.id&&s.status!=='cancelled'&&s.end>now))throw new KitchenError(409,'Reassign or cancel this staff member’s upcoming shifts before making them inactive.');
    if(!input.active&&data.timesheets.some(t=>t.personId===b.id&&t.status==='working'))throw new KitchenError(409,'This staff member is still clocked in. Finish their timesheet before making them inactive.');
-   const p={...input,id:old?.id??crypto.randomUUID()};changes.push({kind:'person',record:p});resultId=p.id;action=`${old?'Updated':'Added'} staff: ${p.name}`;
+   const p={...input,stations:input.stations??[],id:old?.id??crypto.randomUUID()};changes.push({kind:'person',record:p});resultId=p.id;action=`${old?'Updated':'Added'} staff: ${p.name}`;
   }
   if(b.action==='availability'){
    const target=b.id?person(b.id):own();if(target.id!==mine?.id)requirePermission(c,'roster');
@@ -86,15 +111,15 @@ export async function POST(request:Request){
    changes.push({kind:'shift',record:{...s,status:'cancelled',coverOpen:false,revision:s.revision+1,updatedAt:now}});invalidateClaims(s.id);action=`Cancelled ${s.station} shift on ${dayOf(s.start)}`;
   }
   if(b.action==='publish'){
-   requirePermission(c,'roster');const {week}=parse(z.object({week:weekSchema}).strict(),b.data);
-   const selected=data.shifts.filter(s=>inWeek(s,week)&&s.status==='draft');
+   requirePermission(c,'roster');const {week,department}=parse(z.object({week:weekSchema,department:z.enum(['kitchen','bar']).optional()}).strict(),b.data);
+   const selected=data.shifts.filter(s=>inWeek(s,week)&&s.status==='draft'&&(!department||departmentOf(s.station)===department));
    if(!selected.length)throw new KitchenError(400,'There are no draft shifts to publish in this week.');
    selected.forEach(s=>{checkShift(s);changes.push({kind:'shift',record:{...s,status:'published',revision:s.revision+1,updatedAt:now}});});action=`Published ${selected.length} shifts for the week of ${week}`;
   }
   if(b.action==='copy_week'){
-   requirePermission(c,'roster');const {week}=parse(z.object({week:weekSchema}).strict(),b.data);
-   if(data.shifts.some(s=>s.status!=='cancelled'&&inWeek(s,week)))throw new KitchenError(409,'Copy into an empty week to avoid duplicating existing shifts.');
-   const source=data.shifts.filter(s=>s.status!=='cancelled'&&inWeek(s,addDays(week,-7)));
+   requirePermission(c,'roster');const {week,department}=parse(z.object({week:weekSchema,department:z.enum(['kitchen','bar']).optional()}).strict(),b.data);
+   if(data.shifts.some(s=>s.status!=='cancelled'&&inWeek(s,week)&&(!department||departmentOf(s.station)===department)))throw new KitchenError(409,'Copy into an empty week to avoid duplicating existing shifts.');
+   const source=data.shifts.filter(s=>s.status!=='cancelled'&&inWeek(s,addDays(week,-7))&&(!department||departmentOf(s.station)===department));
    if(!source.length)throw new KitchenError(400,'The previous week has no shifts to copy.');
    if(source.length>150)throw new KitchenError(400,'Copy supports up to 150 shifts per week.');
    const move=(s:string)=>{const local=localTime(s);return toInstant(addDays(local.slice(0,10),7)+local.slice(10));};
