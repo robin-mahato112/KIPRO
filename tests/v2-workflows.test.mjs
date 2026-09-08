@@ -124,6 +124,8 @@ test('kiosk setup resets legacy PIN without duplicating staff and throttles inco
  login('owner');const before=await (await roster.GET()).json(),personId=before.people.find(p=>p.memberId==='owner').id;
  db.prepare("UPDATE kp_staff_profiles SET pin_hash='legacy-hash' WHERE person_id=?").run(personId);
  assert.equal((await (await onboarding.GET()).json()).pinReady,false);
+ const issued=await onboarding.POST(request('/api/onboarding',{action:'issue_pin',personId}));assert.equal(issued.status,200);assert.match((await issued.json()).issuedPin,/^\d{4}$/);
+ db.prepare("UPDATE kp_staff_profiles SET pin_hash='legacy-hash' WHERE person_id=?").run(personId);
  const reset=await onboarding.POST(request('/api/onboarding',{name:'Alex Cook',job:'Chef',pin:'3579'}));assert.equal(reset.status,200);
  assert.equal((await (await roster.GET()).json()).people.length,before.people.length);
  assert.equal((await (await onboarding.GET()).json()).pinReady,true);
@@ -153,7 +155,13 @@ test('dated galleries persist photos and restrict access by department',async()=
  assert.equal((await gallery.POST(request('/api/gallery',{title:'Not allowed',day:'2026-09-06',department:'bar'}))).status,403);
 });
 test('dedicated kiosk account cannot open operations or gallery and customer enquiries persist',async()=>{
- login('kiosk-test');await kitchen.GET(new Request('https://kitchen.example/api/kitchen'));db.prepare("UPDATE kp_members SET role='kiosk' WHERE id='kiosk-test'").run();assert.equal((await kiosk.GET()).status,200);assert.equal((await kitchen.GET(new Request('https://kitchen.example/api/kitchen'))).status,403);assert.equal((await roster.GET()).status,403);assert.equal((await invoices.GET()).status,403);assert.equal((await gallery.GET()).status,403);
+ login('kiosk-test');await kitchen.GET(new Request('https://kitchen.example/api/kitchen'));db.prepare("UPDATE kp_members SET role='kiosk' WHERE id='kiosk-test'").run();const clock=await (await kiosk.GET()).json(),personId=clock.people.find(p=>p.name==='Alex Cook').id,photo='data:image/jpeg;base64,/9j/2Q==';
+ assert.equal((await kiosk.POST(request('/api/kiosk',{personId,pin:'3579',event:'in',version:clock.version}))).status,400);
+ assert.equal((await kiosk.POST(request('/api/kiosk',{personId,pin:'3579',event:'in',photo,version:clock.version}))).status,200);
+ const working=await (await kiosk.GET()).json();assert.equal((await kiosk.POST(request('/api/kiosk',{personId,pin:'3579',event:'out',version:working.version}))).status,400);
+ assert.equal((await kiosk.POST(request('/api/kiosk',{personId,pin:'3579',event:'out',photo,version:working.version}))).status,200);
+ assert.equal((await kitchen.GET(new Request('https://kitchen.example/api/kitchen'))).status,403);assert.equal((await roster.GET()).status,403);assert.equal((await invoices.GET()).status,403);assert.equal((await gallery.GET()).status,403);
+ login('owner');const times=(await (await roster.GET()).json()).timesheets,latest=times.find(t=>t.personId===personId&&t.clockOutPhotoKey);assert.ok(latest?.clockInPhotoKey);assert.ok(latest?.clockOutPhotoKey);
  login('owner');const saved=await enquiries.POST(request('/api/enquiries',{kind:'booking',name:'Synthetic guest',email:'guest@example.invalid',phone:'',date:'2026-10-12T18:00',guests:2,message:'Test request only'}));assert.equal(saved.status,200);assert.ok((await saved.json()).reference);assert.equal((await enquiries.GET()).status,200);
  login('unapproved');assert.equal((await enquiries.GET()).status,403);
 });

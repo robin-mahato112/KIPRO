@@ -1,6 +1,8 @@
 # KIPRO — Queens Wharf Hotel
 
-A private internal venue workspace with staff scheduling, a shared iPad clock, announcements, editable menus, suppliers and kitchen operations.
+A workforce-operations MVP for Queens Wharf Hotel: staff access, kitchen/bar rostering, leave and cover, a shared iPad clock, timesheets and team communication.
+
+The primary interface is intentionally focused on the manager demo journey. Earlier invoice, catalogue, reservation and customer experiments remain isolated in the repository but are no longer primary navigation. See [the product scope](docs/PRODUCT_SCOPE.md), [architecture](docs/ARCHITECTURE.md), and [Deputy gap analysis](docs/DEPUTY_GAP_ANALYSIS.md).
 
 ## Run in VS Code
 

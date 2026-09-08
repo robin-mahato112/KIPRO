@@ -1,6 +1,7 @@
 import type { RosterContext } from './roster-store';
 export type StaffProfileRow={person_id:string;photo_key:string|null;pin_salt:string|null;pin_hash:string|null;pin_failures:number;pin_locked_until:string|null;updated_at:string};
 const bytes=(length:number)=>crypto.getRandomValues(new Uint8Array(length));
+export function generatePin(){let value=65535;while(value>=60000)value=crypto.getRandomValues(new Uint16Array(1))[0];return String(value%10000).padStart(4,'0');}
 const encode=(value:ArrayBuffer|Uint8Array)=>btoa(String.fromCharCode(...new Uint8Array(value instanceof ArrayBuffer?value:value.buffer)));
 const decode=(value:string)=>Uint8Array.from(atob(value),c=>c.charCodeAt(0));
 // Workers caps a single PBKDF2 operation at 100,000 iterations. Version hashes
