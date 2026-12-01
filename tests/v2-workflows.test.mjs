@@ -103,7 +103,15 @@ test('invoice originals, duplicate prevention, reviewed atomic imports and restr
  assert.equal(db.prepare("SELECT count(*) n FROM kp_records WHERE id=?").get('supplier-'+id).n,1);
  assert.equal(db.prepare("SELECT count(*) n FROM kp_records WHERE id=?").get('ingredient-'+id+'-0').n,1);
  assert.equal(db.prepare("SELECT status FROM kp_invoices WHERE id=?").get(id).status,'approved');
- login('unapproved');assert.equal((await invoices.GET()).status,403);
+ const staffId='invoice-test-staff';
+ login(staffId);
+ const pending=await (await kitchen.GET(new Request('https://kitchen.example/api/kitchen'))).json();
+ assert.equal(pending.pending,true);
+ login('owner');
+ const approval=await kitchen.POST(request('/api/kitchen',{action:'member',id:staffId,version:pending.member.version,data:{role:'staff'}}));
+ assert.equal(approval.status,200);
+ login(staffId);
+ assert.equal((await invoices.GET()).status,403);
  assert.equal((await invoiceFile.GET(new Request('https://kitchen.example/api/invoice-file?id='+id))).status,403);
  const privateList=await kitchen.GET(new Request('https://kitchen.example/api/kitchen?kind=supplier'));assert.equal(privateList.status,200);assert.ok((await privateList.json()).records.every(r=>['menu','task'].includes(r.kind)));
 });
