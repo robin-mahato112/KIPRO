@@ -35,7 +35,8 @@ test('KIPRO v2 announcements, staff PIN and kiosk clock persist safely',async()=
 });
 
 const reservations=await bundle('app/api/reservations/route.ts','v3-reservations'),planner=await bundle('lib/roster-planner.ts','v3-planner');
-test('reservation capacity, collision, stale writes, audit and guest privacy',async()=>{
+test('reservation capacity, collision, stale writes, audit and guest privacy',async(t)=>{
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-10-11T00:00:00Z')});
  login('owner');let state=await (await reservations.GET()).json();
  const table={id:'table-test',name:'Bistro 1',area:'Bistro',seats:4,active:true};
  const post=(action,data,version)=>reservations.POST(request('/api/reservations',{action,data,version}));
@@ -54,6 +55,9 @@ test('reservation capacity, collision, stale writes, audit and guest privacy',as
  state=await (await reservations.GET()).json();
  assert.equal((await post('booking',{...booking,id:'replacement'},state.version)).status,200);
  assert.ok(db.prepare('SELECT count(*) AS n FROM kp_booking_audit').get().n>=5);
+ t.mock.timers.setTime(new Date('2026-10-13T00:00:00Z').getTime());
+ state=await (await reservations.GET()).json();
+ assert.equal((await post('table',{...table,seats:2},state.version)).status,200);
  login('unapproved');assert.equal((await reservations.GET()).status,403);
  db.prepare("UPDATE kp_members SET role='staff' WHERE id='unapproved'").run();
  assert.equal((await reservations.GET()).status,403);
